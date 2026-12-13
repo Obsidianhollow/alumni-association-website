@@ -41,6 +41,8 @@ import {
   rejectMember,
 } from "./memberManagement.controller.js";
 
+import { getAdminNotifications } from "./notification.controller.js";
+
 // MIDDLEWARE
 import authenticateAdmin from "../../middleware/authenticateAdmin.js";
 import requireSuperAdmin from "../../middleware/requireSuperAdmin.js";
@@ -63,6 +65,9 @@ router.patch("/me", authenticateAdmin, updateAdminAccount);
 
 // ADMIN LOGOUT
 router.post("/logout", authenticateAdmin, adminLogout);
+
+// WORK WAITING ON THIS ADMIN
+router.get("/notifications", authenticateAdmin, getAdminNotifications);
 
 
 // ========================================
