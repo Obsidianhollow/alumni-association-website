@@ -3,8 +3,6 @@ import QRCode from "qrcode";
 import MembershipSettings from "../models/MembershipSettings.js";
 
 export const UPI_ID_PATTERN = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
-export const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/;
-export const ACCOUNT_NUMBER_PATTERN = /^\d{9,18}$/;
 
 // A UPI UTR / RRN is a 12-digit number.
 export const UPI_UTR_PATTERN = /^\d{12}$/;
@@ -12,47 +10,22 @@ export const UPI_UTR_PATTERN = /^\d{12}$/;
 const DEFAULT_PAYEE_NAME = "AGCS Haldia Alumni Association";
 
 // Pure: turn a stored receiving account into what the QR needs.
-// Bank accounts use NPCI's "account@IFSC.ifsc.npci" payment address.
-// Returns null when the account is missing or invalid.
+// Only UPI IDs are supported. Bank-account QRs (account + IFSC) were tested
+// and declined by PhonePe for security reasons, so a stored "bank" account
+// is ignored and the .env UPI ID is used instead.
+// Returns null when the account is missing, unsupported or invalid.
 export const resolveReceivingAccount = (account) => {
-  if (!account?.method) return null;
+  if (account?.method !== "upi") return null;
 
-  const payeeName = (account.payeeName || DEFAULT_PAYEE_NAME).trim();
+  const upiId = (account.upiId || "").trim();
+  if (!UPI_ID_PATTERN.test(upiId)) return null;
 
-  if (account.method === "upi") {
-    const upiId = (account.upiId || "").trim();
-    if (!UPI_ID_PATTERN.test(upiId)) return null;
-
-    return {
-      method: "upi",
-      upiId,
-      payeeName,
-      payTo: { method: "upi", label: `UPI ID: ${upiId}`, copyValue: upiId },
-    };
-  }
-
-  if (account.method === "bank") {
-    const accountNumber = (account.accountNumber || "").trim();
-    const ifsc = (account.ifsc || "").trim().toUpperCase();
-    const bankName = (account.bankName || "").trim();
-
-    if (!ACCOUNT_NUMBER_PATTERN.test(accountNumber) || !IFSC_PATTERN.test(ifsc)) {
-      return null;
-    }
-
-    return {
-      method: "bank",
-      upiId: `${accountNumber}@${ifsc}.ifsc.npci`,
-      payeeName,
-      payTo: {
-        method: "bank",
-        label: `A/C ${accountNumber} · IFSC ${ifsc}${bankName ? ` · ${bankName}` : ""}`,
-        copyValue: accountNumber,
-      },
-    };
-  }
-
-  return null;
+  return {
+    method: "upi",
+    upiId,
+    payeeName: (account.payeeName || DEFAULT_PAYEE_NAME).trim(),
+    payTo: { method: "upi", label: `UPI ID: ${upiId}`, copyValue: upiId },
+  };
 };
 
 // The account the QR pays into: admin-set account first, then .env.

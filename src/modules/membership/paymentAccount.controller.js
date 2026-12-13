@@ -3,8 +3,6 @@ import crypto from "crypto";
 import MembershipSettings from "../../models/MembershipSettings.js";
 import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
 import {
-  ACCOUNT_NUMBER_PATTERN,
-  IFSC_PATTERN,
   UPI_ID_PATTERN,
   buildUpiIntent,
   getUpiConfig,
@@ -34,7 +32,7 @@ const maskAccount = (account) => {
 
 // Validate admin input. Returns { account } or { error }.
 const parseAccountInput = (body = {}) => {
-  const method = str(body.method);
+  const method = str(body.method) || "upi";
   const payeeName = str(body.payeeName);
 
   if (!payeeName || payeeName.length > 100) {
@@ -50,27 +48,13 @@ const parseAccountInput = (body = {}) => {
   }
 
   if (method === "bank") {
-    const accountNumber = str(body.accountNumber).replace(/\s/g, "");
-    const confirmAccountNumber = str(body.confirmAccountNumber).replace(/\s/g, "");
-    const ifsc = str(body.ifsc).toUpperCase();
-    const bankName = str(body.bankName);
-
-    if (!ACCOUNT_NUMBER_PATTERN.test(accountNumber)) {
-      return { error: "Account number must be 9 to 18 digits." };
-    }
-    if (accountNumber !== confirmAccountNumber) {
-      return { error: "Account numbers do not match." };
-    }
-    if (!IFSC_PATTERN.test(ifsc)) {
-      return { error: "Enter a valid 11-character IFSC, e.g. SBIN0001234." };
-    }
-    if (bankName.length > 100) {
-      return { error: "Bank name cannot exceed 100 characters." };
-    }
-    return { account: { method, payeeName, upiId: "", accountNumber, ifsc, bankName } };
+    return {
+      error:
+        "Bank-account QR codes are declined by UPI apps. Enter the UPI ID linked to the bank account instead.",
+    };
   }
 
-  return { error: "Choose either UPI ID or bank account." };
+  return { error: "Enter a UPI ID." };
 };
 
 const getGlobalSettings = async () =>
@@ -106,6 +90,8 @@ export const getPaymentAccount = async (req, res) => {
             updatedAt: stored.updatedAt,
           }
         : null,
+      // A bank account saved before bank QRs were removed is ignored.
+      unsupportedStored: stored?.method === "bank",
       // What members are actually paying into right now.
       effective: await effectiveSummary(),
       canEdit: req.admin?.role === "super_admin",
