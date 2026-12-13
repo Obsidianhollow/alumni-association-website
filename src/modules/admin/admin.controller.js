@@ -1,6 +1,7 @@
 
 import jwt from "jsonwebtoken";
 import Admin from "../../models/Admin.js";
+import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
 
 // ==========================================
 // ADMIN LOGIN
@@ -177,6 +178,105 @@ export const adminLogout = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Admin logged out successfully.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const sendAccountError = (res, status, message) =>
+  res.status(status).json({ success: false, message });
+
+const setAdminCookie = (res, admin) => {
+  const token = jwt.sign(
+    {
+      adminId: admin._id.toString(),
+      tokenVersion: admin.tokenVersion,
+    },
+    process.env.JWT_SECRET,
+    {
+      algorithm: "HS256",
+      expiresIn: process.env.JWT_EXPIRES_IN || "1d",
+    }
+  );
+
+  res.cookie("adminToken", token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 24 * 60 * 60 * 1000,
+  });
+};
+
+// ==========================================
+// UPDATE LOGGED-IN ADMIN ACCOUNT
+// ==========================================
+
+export const updateAdminAccount = async (req, res, next) => {
+  try {
+    const fullName =
+      typeof req.body?.fullName === "string" ? req.body.fullName.trim() : "";
+    const currentPassword = req.body?.currentPassword;
+    const newPassword = req.body?.newPassword;
+    const changingPassword = typeof newPassword === "string" && newPassword.length > 0;
+
+    if (!fullName || fullName.length > 100) {
+      return sendAccountError(res, 400, "Name is required (up to 100 characters).");
+    }
+
+    const admin = await Admin.findById(req.admin._id).select("+password");
+
+    if (!admin) {
+      return sendAccountError(res, 401, "Admin account not found.");
+    }
+
+    admin.fullName = fullName;
+
+    if (changingPassword) {
+      if (typeof currentPassword !== "string" || !currentPassword) {
+        return sendAccountError(res, 400, "Enter your current password to set a new one.");
+      }
+
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return sendAccountError(res, 400, "New password must be 8–128 characters.");
+      }
+
+      if (!(await admin.comparePassword(currentPassword))) {
+        return sendAccountError(res, 400, "Current password is incorrect.");
+      }
+
+      admin.password = newPassword;
+      admin.tokenVersion += 1;
+    }
+
+    await admin.save();
+
+    if (changingPassword) {
+      setAdminCookie(res, admin);
+    }
+
+    await writeAdminAuditLog({
+      adminId: admin._id,
+      action: "update_account",
+      module: "admins",
+      targetId: admin._id,
+      targetType: "Admin",
+      details: { fullName, passwordChanged: changingPassword },
+      req,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: changingPassword
+        ? "Account updated. Other sessions for this account have been signed out."
+        : "Account updated.",
+      data: {
+        id: admin._id,
+        fullName: admin.fullName,
+        email: admin.email,
+        role: admin.role,
+      },
     });
   } catch (error) {
     return next(error);

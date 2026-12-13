@@ -6,6 +6,7 @@ import {
   adminLogin,
   getAdminProfile,
   adminLogout,
+  updateAdminAccount,
 } from "./admin.controller.js";
 
 // ADMIN ACCESS REQUEST CONTROLLER
@@ -56,6 +57,9 @@ router.post("/login", adminLogin);
 
 // GET LOGGED-IN ADMIN PROFILE
 router.get("/me", authenticateAdmin, getAdminProfile);
+
+// UPDATE LOGGED-IN ADMIN NAME OR PASSWORD
+router.patch("/me", authenticateAdmin, updateAdminAccount);
 
 // ADMIN LOGOUT
 router.post("/logout", authenticateAdmin, adminLogout);

@@ -16,6 +16,7 @@ import membershipRoutes from "./modules/membership/membership.routes.js";
 import noticeRoutes from "./modules/notices/notice.routes.js";
 import eventRoutes from "./modules/events/event.routes.js";
 import donationRoutes from "./modules/donations/donation.routes.js";
+import reportRoutes from "./modules/reports/report.routes.js";
 
 // ==========================================
 // MIDDLEWARE IMPORTS
@@ -146,6 +147,9 @@ app.use("/api/events", eventRoutes);
 
 // DONATION ROUTES
 app.use("/api/donations", donationRoutes);
+
+// REPORT ROUTES
+app.use("/api/reports", reportRoutes);
 
 // ==========================================
 // HEALTH CHECK
