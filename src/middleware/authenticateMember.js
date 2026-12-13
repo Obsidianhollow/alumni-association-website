@@ -47,7 +47,7 @@ const authenticateMember = async (req, res, next) => {
       });
     }
 
-    if (member.accountStatus !== "approved") {
+    if (member.accountStatus === "rejected") {
       return res.status(403).json({
         success: false,
         message: "Your member account is not active.",

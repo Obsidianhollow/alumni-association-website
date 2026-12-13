@@ -179,8 +179,8 @@ export const registerMember = async (req, res, next) => {
       graduationYear: normalizedGraduationYear,
       department: normalizedDepartment,
 
-      // Every new member requires approval
-      accountStatus: "pending",
+      // Accounts are active immediately; only membership needs admin approval
+      accountStatus: "approved",
     });
 
     // ======================================
@@ -189,8 +189,7 @@ export const registerMember = async (req, res, next) => {
 
     return res.status(201).json({
       success: true,
-      message:
-        "Registration submitted. Your account is awaiting admin approval.",
+      message: "Registration successful. You can now log in.",
 
       data: {
         memberId: member._id,
@@ -253,13 +252,10 @@ export const memberLogin = async (req, res, next) => {
       });
     }
 
-    if (member.accountStatus !== "approved") {
+    if (member.accountStatus === "rejected") {
       return res.status(403).json({
         success: false,
-        message:
-          member.accountStatus === "pending"
-            ? "Your account is awaiting admin approval."
-            : "Your account has been rejected.",
+        message: "Your account has been disabled.",
       });
     }
 

@@ -1,7 +1,7 @@
 
 import crypto from "crypto";
 import mongoose from "mongoose";
-import cloudinary from "cloudinary";
+import QRCode from "qrcode";
 
 import Membership from "../../models/Membership.js";
 import MembershipSettings from "../../models/MembershipSettings.js";
@@ -11,25 +11,16 @@ import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
 // CONFIGURATION
 // ==========================================
 
-const getCloudinary = () => {
-  const { CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET } =
-    process.env;
+const IMAGEKIT_UPLOAD_URL = "https://upload.imagekit.io/api/v1/files/upload";
 
-  if (
-    !CLOUDINARY_CLOUD_NAME ||
-    !CLOUDINARY_API_KEY ||
-    !CLOUDINARY_API_SECRET
-  ) {
-    throw new Error("Cloudinary configuration is missing.");
+const getImageKitPrivateKey = () => {
+  const { IMAGEKIT_PRIVATE_KEY } = process.env;
+
+  if (!IMAGEKIT_PRIVATE_KEY) {
+    throw new Error("ImageKit configuration is missing.");
   }
 
-  cloudinary.v2.config({
-    cloud_name: CLOUDINARY_CLOUD_NAME,
-    api_key: CLOUDINARY_API_KEY,
-    api_secret: CLOUDINARY_API_SECRET,
-  });
-
-  return cloudinary.v2;
+  return IMAGEKIT_PRIVATE_KEY;
 };
 
 const getRazorpayCredentials = () => {
@@ -44,6 +35,44 @@ const getRazorpayCredentials = () => {
     keySecret: RAZORPAY_KEY_SECRET,
   };
 };
+
+// UPI ID that receives membership payments, e.g. "agcsalumni@sbi".
+// Kept in env (not the DB) so it can't be changed from a compromised admin UI.
+const UPI_ID_PATTERN = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
+
+const getUpiConfig = () => {
+  const upiId = (process.env.UPI_ID || "").trim();
+  const payeeName = (process.env.UPI_PAYEE_NAME || "AGCS Haldia Alumni Association").trim();
+
+  if (!UPI_ID_PATTERN.test(upiId)) {
+    throw new Error("UPI_ID is missing or invalid.");
+  }
+
+  return { upiId, payeeName };
+};
+
+// Builds a UPI deep link (NPCI "upi://pay" spec). Same idea as PayFlow's
+// upi_intent(): amount and reference are locked into the QR, so the member
+// cannot pay a wrong amount, and the reference shows up in your bank statement.
+const buildUpiIntent = ({ upiId, payeeName, amount, note }) => {
+  const params = new URLSearchParams({
+    pa: upiId,
+    pn: payeeName,
+    am: Number(amount).toFixed(2),
+    cu: "INR",
+    tn: note,
+  });
+
+  // URLSearchParams encodes spaces as "+", which some UPI apps show literally.
+  // Keep "@" literal in the UPI ID; a few UPI apps don't decode "%40".
+  return `upi://pay?${params
+    .toString()
+    .replace(/\+/g, "%20")
+    .replace(/%40/g, "@")}`;
+};
+
+// A UPI UTR / RRN is a 12-digit number.
+const UPI_UTR_PATTERN = /^\d{12}$/;
 
 // ==========================================
 // COMMON HELPERS
@@ -111,22 +140,24 @@ const getApprovedApplication = async (req, res) => {
 };
 
 // ==========================================
-// CLOUDINARY IMAGE UPLOAD
+// IMAGEKIT PAYMENT PROOF UPLOAD
 // ==========================================
 
-const uploadPaymentProof = async (file) => {
+const PROOF_EXTENSIONS = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "application/pdf": "pdf",
+};
+
+const uploadPaymentProof = async (file, applicationReference) => {
   if (!file || !Buffer.isBuffer(file.buffer)) {
     throw new Error("Valid payment screenshot is required.");
   }
 
-  const allowedMimeTypes = [
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "application/pdf",
-  ];
+  const extension = PROOF_EXTENSIONS[file.mimetype];
 
-  if (!allowedMimeTypes.includes(file.mimetype)) {
+  if (!extension) {
     throw new Error("Only JPG, PNG, WEBP or PDF files are allowed.");
   }
 
@@ -136,29 +167,43 @@ const uploadPaymentProof = async (file) => {
     throw new Error("Payment proof cannot exceed 5 MB.");
   }
 
-  const cloudinaryClient = getCloudinary();
+  const privateKey = getImageKitPrivateKey();
 
-  return new Promise((resolve, reject) => {
-    const upload = cloudinaryClient.uploader.upload_stream(
-      {
-        folder: "alumni-membership/payment-proofs",
-        resource_type: "auto",
-        allowed_formats: ["jpg", "jpeg", "png", "webp", "pdf"],
-      },
-      (error, result) => {
-        if (error) {
-          return reject(error);
-        }
+  // Never trust the client's original file name; build our own.
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([file.buffer], { type: file.mimetype }),
+    `${applicationReference}.${extension}`
+  );
+  form.append("fileName", `${applicationReference}.${extension}`);
+  form.append("folder", "/alumni-membership/payment-proofs");
+  form.append("useUniqueFileName", "true");
+  form.append("tags", `membership,payment-proof,${applicationReference}`);
 
-        resolve({
-          url: result.secure_url,
-          publicId: result.public_id,
-        });
-      }
-    );
-
-    upload.end(file.buffer);
+  // Server-side upload: private key as Basic-auth username, empty password.
+  const response = await fetch(IMAGEKIT_UPLOAD_URL, {
+    method: "POST",
+    headers: {
+      Authorization:
+        "Basic " + Buffer.from(`${privateKey}:`).toString("base64"),
+    },
+    body: form,
   });
+
+  const result = await response.json().catch(() => ({}));
+
+  if (!response.ok || !result.url || !result.fileId) {
+    console.error("ImageKit upload error:", response.status, result);
+    const error = new Error("Unable to upload payment proof. Please try again.");
+    error.statusCode = 502;
+    throw error;
+  }
+
+  return {
+    url: result.url,
+    fileId: result.fileId,
+  };
 };
 
 // ==========================================
@@ -201,6 +246,7 @@ export const getMembershipPaymentInfo = async (req, res) => {
       manualPaymentEnabled: settings.manualPaymentEnabled,
       manualPaymentInstructions: settings.manualPaymentInstructions,
       paymentStatus: application.payment.paymentStatus,
+      rejectionReason: application.payment.rejectionReason,
     },
   });
 };
@@ -403,6 +449,66 @@ export const verifyRazorpayPayment = async (req, res) => {
 };
 
 // ==========================================
+// 3B. GET DYNAMIC UPI QR
+// MEMBER
+// ==========================================
+
+export const getUpiPaymentQr = async (req, res) => {
+  const application = await getApprovedApplication(req, res);
+
+  if (!application) return;
+
+  const settings = await getMembershipSettings();
+
+  if (!settings.manualPaymentEnabled) {
+    return sendError(res, 403, "UPI payments are currently unavailable.");
+  }
+
+  if (
+    ["verification_pending", "verified"].includes(
+      application.payment.paymentStatus
+    )
+  ) {
+    return sendError(res, 409, "A payment has already been submitted.");
+  }
+
+  let upiConfig;
+
+  try {
+    upiConfig = getUpiConfig();
+  } catch (error) {
+    console.error("UPI configuration error:", error.message);
+    return sendError(res, 503, "UPI payments are not configured yet.");
+  }
+
+  const upiIntent = buildUpiIntent({
+    ...upiConfig,
+    amount: settings.membershipFee,
+    note: application.applicationReference,
+  });
+
+  const qrDataUrl = await QRCode.toDataURL(upiIntent, {
+    errorCorrectionLevel: "M",
+    margin: 2,
+    width: 320,
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "UPI payment details generated.",
+    data: {
+      applicationReference: application.applicationReference,
+      amount: settings.membershipFee,
+      currency: settings.currency,
+      upiId: upiConfig.upiId,
+      payeeName: upiConfig.payeeName,
+      upiIntent,
+      qrDataUrl,
+    },
+  });
+};
+
+// ==========================================
 // 4. SUBMIT MANUAL PAYMENT
 // MEMBER
 // ==========================================
@@ -440,19 +546,47 @@ export const submitManualPayment = async (req, res) => {
     return sendError(res, 400, "A valid transaction reference is required.");
   }
 
+  const cleanTransactionId = transactionId.trim();
+
+  if (paymentMethod === "upi" && !UPI_UTR_PATTERN.test(cleanTransactionId)) {
+    return sendError(
+      res,
+      400,
+      "UPI transaction ID (UTR) must be the 12-digit number shown in your UPI app."
+    );
+  }
+
   if (!req.file) {
     return sendError(res, 400, "Please upload your payment screenshot.");
   }
 
-  const uploadedProof = await uploadPaymentProof(req.file);
+  // One real payment must never activate two memberships.
+  const utrAlreadyUsed = await Membership.exists({
+    _id: { $ne: application._id },
+    "payment.transactionId": cleanTransactionId,
+    "payment.paymentStatus": { $in: ["verification_pending", "verified"] },
+  });
+
+  if (utrAlreadyUsed) {
+    return sendError(
+      res,
+      409,
+      "This transaction ID has already been submitted for another application."
+    );
+  }
+
+  const uploadedProof = await uploadPaymentProof(
+    req.file,
+    application.applicationReference
+  );
 
   application.payment.amount = settings.membershipFee;
   application.payment.currency = settings.currency;
   application.payment.paymentMethod = paymentMethod;
   application.payment.paymentStatus = "verification_pending";
-  application.payment.transactionId = transactionId.trim();
+  application.payment.transactionId = cleanTransactionId;
   application.payment.paymentProof.url = uploadedProof.url;
-  application.payment.paymentProof.publicId = uploadedProof.publicId;
+  application.payment.paymentProof.fileId = uploadedProof.fileId;
   application.payment.verifiedBy = null;
   application.payment.verifiedAt = null;
   application.payment.rejectionReason = "";

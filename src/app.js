@@ -112,6 +112,7 @@ const limiter = rateLimit({
   limit: 100,
   standardHeaders: "draft-8",
   legacyHeaders: false,
+  skip: () => process.env.NODE_ENV !== "production",
 
   message: {
     success: false,

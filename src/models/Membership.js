@@ -44,7 +44,8 @@ const paymentSchema = new mongoose.Schema(
 
     paymentProof: {
       url: { type: String, default: "" },
-      publicId: { type: String, default: "" },
+      // ImageKit fileId (needed to delete or replace the file later)
+      fileId: { type: String, default: "" },
     },
 
     gatewayOrderId: {
@@ -126,6 +127,26 @@ const membershipSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "",
+    },
+
+    // Registration form details
+    nameAtSchool: { type: String, trim: true, maxlength: 100, default: "" },
+    classStream: { type: String, trim: true, maxlength: 100, default: "" },
+    dateOfBirth: { type: Date, default: null },
+    gender: { type: String, trim: true, default: "" },
+    address: { type: String, trim: true, maxlength: 500, default: "" },
+    cityCountry: { type: String, trim: true, maxlength: 100, default: "" },
+    profession: { type: String, trim: true, maxlength: 100, default: "" },
+    organization: { type: String, trim: true, maxlength: 150, default: "" },
+    contributions: { type: [String], default: [] },
+    otherContribution: { type: String, trim: true, maxlength: 200, default: "" },
+    participateInActivities: { type: Boolean, default: null },
+    preferredCommunication: { type: String, trim: true, default: "" },
+
+    declaration: {
+      accepted: { type: Boolean, default: false },
+      place: { type: String, trim: true, maxlength: 100, default: "" },
+      date: { type: Date, default: null },
     },
 
     // Application review

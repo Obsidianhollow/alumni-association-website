@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+import { z } from "zod";
 import Membership from "../../models/Membership.js";
 import Member from "../../models/Member.js";
 import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
@@ -26,6 +27,61 @@ const getPagination = (req) => {
 
   return { page, limit, skip: (page - 1) * limit };
 };
+
+const optionalText = (max) => z.string().trim().max(max).optional().default("");
+const requiredText = (label, max) =>
+  z.string({ error: `${label} is required.` })
+    .trim()
+    .min(1, `${label} is required.`)
+    .max(max, `${label} cannot exceed ${max} characters.`);
+
+const applicationSchema = z.object({
+  fullName: requiredText("Full name", 100),
+  nameAtSchool: optionalText(100),
+  passingYear: z.coerce
+    .number()
+    .int()
+    .min(1900, "Please enter a valid year of passing.")
+    .max(new Date().getFullYear(), "Please enter a valid year of passing."),
+  classStream: requiredText("Class / stream", 100),
+  dateOfBirth: z.coerce
+    .date({ error: "Please enter a valid date of birth." })
+    .max(new Date(), "Please enter a valid date of birth."),
+  gender: z.enum(["Male", "Female", "Other / Prefer not to say"], {
+    error: "Please select your gender.",
+  }),
+  phone: requiredText("Mobile number", 20),
+  address: requiredText("Current address", 500),
+  cityCountry: requiredText("City / country", 100),
+  profession: optionalText(100),
+  organization: optionalText(150),
+  contributions: z
+    .array(
+      z.enum([
+        "Mentoring",
+        "Career Guidance",
+        "Placement Support",
+        "Academic Support",
+        "Events",
+        "School Development",
+        "Other",
+      ])
+    )
+    .optional()
+    .default([]),
+  otherContribution: optionalText(200),
+  participate: z.enum(["Yes", "No"], {
+    error: "Please tell us if you would like to participate.",
+  }),
+  communication: z.enum(["WhatsApp", "Email", "Phone"], {
+    error: "Please select a preferred mode of communication.",
+  }),
+  declarationAccepted: z.literal(true, {
+    error: "Please accept the declaration.",
+  }),
+  declarationPlace: requiredText("Place", 100),
+  declarationDate: z.coerce.date({ error: "Please enter a valid declaration date." }),
+});
 
 // ==========================================
 // 1. SUBMIT MEMBERSHIP APPLICATION
@@ -67,14 +123,44 @@ export const submitMembershipApplication = async (req, res) => {
     });
   }
 
+  const parsed = applicationSchema.safeParse(req.body || {});
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0].message,
+    });
+  }
+
+  const form = parsed.data;
+
   try {
     const application = await Membership.create({
       member: member._id,
-      fullName: member.fullName,
+      fullName: form.fullName,
       email: member.email,
-      phone: member.phone,
-      graduationYear: member.graduationYear,
+      phone: form.phone,
+      graduationYear: form.passingYear,
       department: member.department,
+      nameAtSchool: form.nameAtSchool,
+      classStream: form.classStream,
+      dateOfBirth: form.dateOfBirth,
+      gender: form.gender,
+      address: form.address,
+      cityCountry: form.cityCountry,
+      profession: form.profession,
+      organization: form.organization,
+      contributions: form.contributions,
+      otherContribution: form.contributions.includes("Other")
+        ? form.otherContribution
+        : "",
+      participateInActivities: form.participate === "Yes",
+      preferredCommunication: form.communication,
+      declaration: {
+        accepted: true,
+        place: form.declarationPlace,
+        date: form.declarationDate,
+      },
     });
 
     return res.status(201).json({
@@ -154,6 +240,26 @@ export const getAllMembershipApplications = async (req, res) => {
     filter.applicationStatus = req.query.status;
   }
 
+  const allowedPaymentStatuses = [
+    "not_started",
+    "pending",
+    "verification_pending",
+    "verified",
+    "rejected",
+    "failed",
+  ];
+
+  if (req.query.paymentStatus) {
+    if (!allowedPaymentStatuses.includes(req.query.paymentStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid payment status filter.",
+      });
+    }
+
+    filter["payment.paymentStatus"] = req.query.paymentStatus;
+  }
+
   if (req.query.search?.trim()) {
     const search = escapeRegex(req.query.search.trim());
 
@@ -195,6 +301,48 @@ export const getAllMembershipApplications = async (req, res) => {
         limit,
         totalPages: Math.ceil(total / limit),
       },
+    },
+  });
+};
+
+// ==========================================
+// DASHBOARD STATISTICS
+// ADMIN
+// ==========================================
+
+export const getMembershipStats = async (req, res) => {
+  const [statusCounts, paymentsAwaitingVerification, activeMembers, revenue, totalAccounts] =
+    await Promise.all([
+      Membership.aggregate([
+        { $group: { _id: "$applicationStatus", count: { $sum: 1 } } },
+      ]),
+      Membership.countDocuments({
+        "payment.paymentStatus": "verification_pending",
+      }),
+      Membership.countDocuments({ membershipStatus: "active" }),
+      Membership.aggregate([
+        { $match: { "payment.paymentStatus": "verified" } },
+        { $group: { _id: null, total: { $sum: "$payment.amount" } } },
+      ]),
+      Member.countDocuments(),
+    ]);
+
+  const applications = { total: 0, pending: 0, approved: 0, rejected: 0 };
+
+  statusCounts.forEach(({ _id, count }) => {
+    applications[_id] = count;
+    applications.total += count;
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "Membership statistics fetched successfully.",
+    data: {
+      totalAccounts,
+      applications,
+      paymentsAwaitingVerification,
+      activeMembers,
+      revenue: revenue[0]?.total || 0,
     },
   });
 };
