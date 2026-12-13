@@ -20,6 +20,17 @@ import {
   acceptAdminInvitation,
 } from "./adminInvitation.controller.js";
 
+// ADMIN MANAGEMENT CONTROLLER
+import {
+  getPermissionCatalog,
+  getAllAdmins,
+  updateAdmin,
+  getPendingInvitations,
+  inviteAdmin,
+  revokeInvitation,
+  rejectAdminAccessRequest,
+} from "./adminManagement.controller.js";
+
 // MEMBER MANAGEMENT CONTROLLER
 import {
   getMemberDashboardStats,
@@ -124,6 +135,52 @@ router.patch(
   authenticateAdmin,
   requireSuperAdmin,
   approveAdminAccessRequest
+);
+
+// REJECT ADMIN ACCESS REQUEST
+router.patch(
+  "/access-requests/:requestId/reject",
+  authenticateAdmin,
+  requireSuperAdmin,
+  rejectAdminAccessRequest
+);
+
+// ROLES AND PERMISSIONS THAT CAN BE ASSIGNED
+router.get(
+  "/admins/permission-catalog",
+  authenticateAdmin,
+  requireSuperAdmin,
+  getPermissionCatalog
+);
+
+// LIST ADMINS
+router.get("/admins", authenticateAdmin, requireSuperAdmin, getAllAdmins);
+
+// CHANGE ROLE, PERMISSIONS OR STATUS
+router.patch(
+  "/admins/:adminId",
+  authenticateAdmin,
+  requireSuperAdmin,
+  updateAdmin
+);
+
+// PENDING INVITATIONS
+router.get(
+  "/invitations",
+  authenticateAdmin,
+  requireSuperAdmin,
+  getPendingInvitations
+);
+
+// INVITE AN ADMIN
+router.post("/invitations", authenticateAdmin, requireSuperAdmin, inviteAdmin);
+
+// REVOKE AN INVITATION
+router.patch(
+  "/invitations/:invitationId/revoke",
+  authenticateAdmin,
+  requireSuperAdmin,
+  revokeInvitation
 );
 
 export default router;

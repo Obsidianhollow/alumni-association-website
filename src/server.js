@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 
 import app from "./app.js";
 import connectDB from "./config/db.js";
+import { seedOriginalEvents } from "./modules/events/event.controller.js";
 
 // ==========================================
 // SERVER CONFIGURATION
@@ -39,6 +40,7 @@ const startServer = async () => {
   try {
     // Connect to MongoDB first
     await connectDB();
+    await seedOriginalEvents();
 
     // Start Express server
     await new Promise((resolve, reject) => {

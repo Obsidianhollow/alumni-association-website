@@ -1,9 +1,11 @@
 
-import crypto from "node:crypto";
-
 import Admin from "../../models/Admin.js";
 import AdminAccessRequest from "../../models/AdminAccessRequest.js";
 import AdminInvitation from "../../models/AdminInvitation.js";
+import {
+  createInvitation,
+  readRoleAndPermissions,
+} from "./adminManagement.controller.js";
 
 import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
 
@@ -153,28 +155,29 @@ export const approveAdminAccessRequest = async (req, res, next) => {
       });
     }
 
-    // Generate secure invitation token
-    const rawToken = crypto.randomBytes(32).toString("hex");
-
-    const tokenHash = crypto
-      .createHash("sha256")
-      .update(rawToken)
-      .digest("hex");
-
-    const expiresAt = new Date(
-      Date.now() + 48 * 60 * 60 * 1000
-    );
-
-    // Create invitation
-    invitation = await AdminInvitation.create({
-      fullName: accessRequest.fullName,
-      email: accessRequest.email,
+    const access = readRoleAndPermissions(req.body, {
       role: "admin",
       permissions: {},
-      tokenHash,
-      invitedBy: req.admin._id,
-      expiresAt,
     });
+
+    if (access.error) {
+      return res.status(400).json({
+        success: false,
+        message: access.error,
+      });
+    }
+
+    const created = await createInvitation({
+      fullName: accessRequest.fullName,
+      email: accessRequest.email,
+      role: access.role,
+      permissions: access.permissions,
+      invitedBy: req.admin._id,
+    });
+
+    invitation = created.invitation;
+    const rawToken = created.rawToken;
+    const { expiresAt } = invitation;
 
     // Update request only if still pending
     const updatedRequest = await AdminAccessRequest.updateOne(
@@ -223,7 +226,7 @@ export const approveAdminAccessRequest = async (req, res, next) => {
       message: "Request approved. Invitation generated successfully.",
       data: {
         email: accessRequest.email,
-        role: "admin",
+        role: access.role,
         invitationToken: rawToken,
         expiresAt,
       },

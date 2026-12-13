@@ -48,6 +48,27 @@ const membershipSettingsSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Where UPI QR payments (membership + donations) are received.
+    // Empty method => fall back to UPI_ID in .env.
+    receivingAccount: {
+      method: {
+        type: String,
+        enum: ["upi", "bank", null],
+        default: null,
+      },
+      payeeName: { type: String, trim: true, maxlength: 100, default: "" },
+      upiId: { type: String, trim: true, maxlength: 256, default: "" },
+      accountNumber: { type: String, trim: true, maxlength: 18, default: "" },
+      ifsc: { type: String, trim: true, uppercase: true, maxlength: 11, default: "" },
+      bankName: { type: String, trim: true, maxlength: 100, default: "" },
+      updatedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Admin",
+        default: null,
+      },
+      updatedAt: { type: Date, default: null },
+    },
+
     updatedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Admin",

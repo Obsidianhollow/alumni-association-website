@@ -311,12 +311,24 @@ export const getAllMembershipApplications = async (req, res) => {
 // ==========================================
 
 export const getMembershipStats = async (req, res) => {
-  const [statusCounts, paymentsAwaitingVerification, activeMembers, revenue, totalAccounts] =
+  const [
+    statusCounts,
+    readyForApproval,
+    paymentsAwaitingVerification,
+    activeMembers,
+    revenue,
+    totalAccounts,
+  ] =
     await Promise.all([
       Membership.aggregate([
         { $group: { _id: "$applicationStatus", count: { $sum: 1 } } },
       ]),
       Membership.countDocuments({
+        applicationStatus: "pending",
+        "payment.paymentStatus": "verified",
+      }),
+      Membership.countDocuments({
+        applicationStatus: "pending",
         "payment.paymentStatus": "verification_pending",
       }),
       Membership.countDocuments({ membershipStatus: "active" }),
@@ -340,6 +352,7 @@ export const getMembershipStats = async (req, res) => {
     data: {
       totalAccounts,
       applications,
+      readyForApproval,
       paymentsAwaitingVerification,
       activeMembers,
       revenue: revenue[0]?.total || 0,
@@ -429,10 +442,22 @@ export const approveMembershipApplication = async (req, res) => {
     });
   }
 
+  if (application.payment.paymentStatus !== "verified") {
+    return res.status(409).json({
+      success: false,
+      message: "Payment must be verified before the application can be approved.",
+    });
+  }
+
   application.applicationStatus = "approved";
   application.reviewedBy = adminId;
   application.reviewedAt = new Date();
   application.adminRemarks = remarks;
+
+  // Lifetime membership: active from approval, no expiry.
+  application.membershipStatus = "active";
+  application.activatedAt = new Date();
+  application.expiresAt = null;
 
   await application.save();
 
@@ -451,11 +476,13 @@ export const approveMembershipApplication = async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: "Membership application approved. Payment is now unlocked.",
+    message: "Application approved. Lifetime membership activated.",
     data: {
       applicationReference: application.applicationReference,
       applicationStatus: application.applicationStatus,
       paymentStatus: application.payment.paymentStatus,
+      membershipStatus: application.membershipStatus,
+      activatedAt: application.activatedAt,
     },
   });
 };
@@ -538,7 +565,10 @@ export const rejectMembershipApplication = async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: "Membership application rejected.",
+    message:
+      application.payment.paymentStatus === "verified"
+        ? "Application rejected. The applicant has already paid, so a refund is due."
+        : "Membership application rejected.",
     data: {
       applicationReference: application.applicationReference,
       applicationStatus: application.applicationStatus,

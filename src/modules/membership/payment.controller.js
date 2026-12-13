@@ -1,27 +1,22 @@
 
 import crypto from "crypto";
 import mongoose from "mongoose";
-import QRCode from "qrcode";
 
 import Membership from "../../models/Membership.js";
 import MembershipSettings from "../../models/MembershipSettings.js";
+import Donation from "../../models/Donation.js";
 import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
+import { uploadToImageKit } from "../../utils/imageKit.js";
+import {
+  UPI_UTR_PATTERN,
+  getUpiConfig,
+  buildUpiIntent,
+  upiQrDataUrl,
+} from "../../utils/upi.js";
 
 // ==========================================
 // CONFIGURATION
 // ==========================================
-
-const IMAGEKIT_UPLOAD_URL = "https://upload.imagekit.io/api/v1/files/upload";
-
-const getImageKitPrivateKey = () => {
-  const { IMAGEKIT_PRIVATE_KEY } = process.env;
-
-  if (!IMAGEKIT_PRIVATE_KEY) {
-    throw new Error("ImageKit configuration is missing.");
-  }
-
-  return IMAGEKIT_PRIVATE_KEY;
-};
 
 const getRazorpayCredentials = () => {
   const { RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET } = process.env;
@@ -35,44 +30,6 @@ const getRazorpayCredentials = () => {
     keySecret: RAZORPAY_KEY_SECRET,
   };
 };
-
-// UPI ID that receives membership payments, e.g. "agcsalumni@sbi".
-// Kept in env (not the DB) so it can't be changed from a compromised admin UI.
-const UPI_ID_PATTERN = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
-
-const getUpiConfig = () => {
-  const upiId = (process.env.UPI_ID || "").trim();
-  const payeeName = (process.env.UPI_PAYEE_NAME || "AGCS Haldia Alumni Association").trim();
-
-  if (!UPI_ID_PATTERN.test(upiId)) {
-    throw new Error("UPI_ID is missing or invalid.");
-  }
-
-  return { upiId, payeeName };
-};
-
-// Builds a UPI deep link (NPCI "upi://pay" spec). Same idea as PayFlow's
-// upi_intent(): amount and reference are locked into the QR, so the member
-// cannot pay a wrong amount, and the reference shows up in your bank statement.
-const buildUpiIntent = ({ upiId, payeeName, amount, note }) => {
-  const params = new URLSearchParams({
-    pa: upiId,
-    pn: payeeName,
-    am: Number(amount).toFixed(2),
-    cu: "INR",
-    tn: note,
-  });
-
-  // URLSearchParams encodes spaces as "+", which some UPI apps show literally.
-  // Keep "@" literal in the UPI ID; a few UPI apps don't decode "%40".
-  return `upi://pay?${params
-    .toString()
-    .replace(/\+/g, "%20")
-    .replace(/%40/g, "@")}`;
-};
-
-// A UPI UTR / RRN is a 12-digit number.
-const UPI_UTR_PATTERN = /^\d{12}$/;
 
 // ==========================================
 // COMMON HELPERS
@@ -105,7 +62,7 @@ const getMembershipSettings = async () => {
   return settings;
 };
 
-const getApprovedApplication = async (req, res) => {
+const getPayableApplication = async (req, res) => {
   const memberId = getMemberId(req);
 
   if (!memberId) {
@@ -122,12 +79,8 @@ const getApprovedApplication = async (req, res) => {
     return null;
   }
 
-  if (application.applicationStatus !== "approved") {
-    sendError(
-      res,
-      403,
-      "Your membership application must be approved before payment."
-    );
+  if (application.applicationStatus === "rejected") {
+    sendError(res, 403, "Your membership application was rejected.");
     return null;
   }
 
@@ -167,57 +120,24 @@ const uploadPaymentProof = async (file, applicationReference) => {
     throw new Error("Payment proof cannot exceed 5 MB.");
   }
 
-  const privateKey = getImageKitPrivateKey();
-
-  // Never trust the client's original file name; build our own.
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([file.buffer], { type: file.mimetype }),
-    `${applicationReference}.${extension}`
-  );
-  form.append("fileName", `${applicationReference}.${extension}`);
-  form.append("folder", "/alumni-membership/payment-proofs");
-  form.append("useUniqueFileName", "true");
-  form.append("tags", `membership,payment-proof,${applicationReference}`);
-
-  // Server-side upload: private key as Basic-auth username, empty password.
-  const response = await fetch(IMAGEKIT_UPLOAD_URL, {
-    method: "POST",
-    headers: {
-      Authorization:
-        "Basic " + Buffer.from(`${privateKey}:`).toString("base64"),
-    },
-    body: form,
+  return uploadToImageKit({
+    buffer: file.buffer,
+    mimetype: file.mimetype,
+    fileName: `${applicationReference}.${extension}`,
+    folder: "/alumni-membership/payment-proofs",
+    tags: ["membership", "payment-proof", applicationReference],
+    errorMessage: "Unable to upload payment proof. Please try again.",
   });
-
-  const result = await response.json().catch(() => ({}));
-
-  if (!response.ok || !result.url || !result.fileId) {
-    console.error("ImageKit upload error:", response.status, result);
-    const error = new Error("Unable to upload payment proof. Please try again.");
-    error.statusCode = 502;
-    throw error;
-  }
-
-  return {
-    url: result.url,
-    fileId: result.fileId,
-  };
 };
 
 // ==========================================
-// ACTIVATE VERIFIED MEMBERSHIP
+// MARK PAYMENT VERIFIED
+// Membership is activated only when an admin approves the application.
 // ==========================================
 
-const activateMembership = (application) => {
+const markPaymentVerified = (application) => {
   application.payment.paymentStatus = "verified";
   application.payment.verifiedAt = new Date();
-  application.membershipStatus = "active";
-  application.activatedAt = new Date();
-
-  // Lifetime membership has no expiry date.
-  application.expiresAt = null;
 };
 
 // ==========================================
@@ -226,7 +146,7 @@ const activateMembership = (application) => {
 // ==========================================
 
 export const getMembershipPaymentInfo = async (req, res) => {
-  const application = await getApprovedApplication(req, res);
+  const application = await getPayableApplication(req, res);
 
   if (!application) return;
 
@@ -257,7 +177,7 @@ export const getMembershipPaymentInfo = async (req, res) => {
 // ==========================================
 
 export const createRazorpayOrder = async (req, res) => {
-  const application = await getApprovedApplication(req, res);
+  const application = await getPayableApplication(req, res);
 
   if (!application) return;
 
@@ -338,7 +258,7 @@ export const createRazorpayOrder = async (req, res) => {
 // ==========================================
 
 export const verifyRazorpayPayment = async (req, res) => {
-  const application = await getApprovedApplication(req, res);
+  const application = await getPayableApplication(req, res);
 
   if (!application) return;
 
@@ -432,18 +352,17 @@ export const verifyRazorpayPayment = async (req, res) => {
   application.payment.transactionId = razorpay_payment_id;
   application.payment.paymentMethod = "razorpay";
 
-  activateMembership(application);
+  markPaymentVerified(application);
 
   await application.save();
 
   return res.status(200).json({
     success: true,
-    message: "Payment verified. Your lifetime membership is now active.",
+    message: "Payment verified. Your application is now awaiting admin approval.",
     data: {
       applicationReference: application.applicationReference,
       paymentStatus: application.payment.paymentStatus,
       membershipStatus: application.membershipStatus,
-      activatedAt: application.activatedAt,
     },
   });
 };
@@ -454,7 +373,7 @@ export const verifyRazorpayPayment = async (req, res) => {
 // ==========================================
 
 export const getUpiPaymentQr = async (req, res) => {
-  const application = await getApprovedApplication(req, res);
+  const application = await getPayableApplication(req, res);
 
   if (!application) return;
 
@@ -475,7 +394,7 @@ export const getUpiPaymentQr = async (req, res) => {
   let upiConfig;
 
   try {
-    upiConfig = getUpiConfig();
+    upiConfig = await getUpiConfig();
   } catch (error) {
     console.error("UPI configuration error:", error.message);
     return sendError(res, 503, "UPI payments are not configured yet.");
@@ -487,11 +406,7 @@ export const getUpiPaymentQr = async (req, res) => {
     note: application.applicationReference,
   });
 
-  const qrDataUrl = await QRCode.toDataURL(upiIntent, {
-    errorCorrectionLevel: "M",
-    margin: 2,
-    width: 320,
-  });
+  const qrDataUrl = await upiQrDataUrl(upiIntent);
 
   return res.status(200).json({
     success: true,
@@ -502,6 +417,7 @@ export const getUpiPaymentQr = async (req, res) => {
       currency: settings.currency,
       upiId: upiConfig.upiId,
       payeeName: upiConfig.payeeName,
+      payTo: upiConfig.payTo,
       upiIntent,
       qrDataUrl,
     },
@@ -514,7 +430,7 @@ export const getUpiPaymentQr = async (req, res) => {
 // ==========================================
 
 export const submitManualPayment = async (req, res) => {
-  const application = await getApprovedApplication(req, res);
+  const application = await getPayableApplication(req, res);
 
   if (!application) return;
 
@@ -561,11 +477,16 @@ export const submitManualPayment = async (req, res) => {
   }
 
   // One real payment must never activate two memberships.
-  const utrAlreadyUsed = await Membership.exists({
-    _id: { $ne: application._id },
-    "payment.transactionId": cleanTransactionId,
-    "payment.paymentStatus": { $in: ["verification_pending", "verified"] },
-  });
+  const utrAlreadyUsed =
+    (await Membership.exists({
+      _id: { $ne: application._id },
+      "payment.transactionId": cleanTransactionId,
+      "payment.paymentStatus": { $in: ["verification_pending", "verified"] },
+    })) ||
+    (await Donation.exists({
+      transactionId: cleanTransactionId,
+      paymentStatus: { $in: ["verification_pending", "verified"] },
+    }));
 
   if (utrAlreadyUsed) {
     return sendError(
@@ -627,8 +548,12 @@ export const verifyManualPayment = async (req, res) => {
     return sendError(res, 404, "Membership application not found.");
   }
 
-  if (application.applicationStatus !== "approved") {
-    return sendError(res, 409, "Membership application is not approved.");
+  if (application.applicationStatus !== "pending") {
+    return sendError(
+      res,
+      409,
+      `Application is already ${application.applicationStatus}.`
+    );
   }
 
   if (
@@ -639,7 +564,7 @@ export const verifyManualPayment = async (req, res) => {
   }
 
   application.payment.verifiedBy = adminId;
-  activateMembership(application);
+  markPaymentVerified(application);
 
   await application.save();
 
@@ -660,12 +585,11 @@ export const verifyManualPayment = async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: "Payment verified. Lifetime membership activated.",
+    message: "Payment verified. The application can now be approved.",
     data: {
       applicationReference: application.applicationReference,
       paymentStatus: application.payment.paymentStatus,
       membershipStatus: application.membershipStatus,
-      activatedAt: application.activatedAt,
     },
   });
 };
@@ -740,6 +664,69 @@ export const rejectManualPayment = async (req, res) => {
       applicationReference: application.applicationReference,
       paymentStatus: application.payment.paymentStatus,
       rejectionReason: application.payment.rejectionReason,
+    },
+  });
+};
+
+// ==========================================
+// 7. MEMBERSHIP FEE
+// PUBLIC / ADMIN
+// ==========================================
+
+export const getMembershipFee = async (req, res) => {
+  const settings = await getMembershipSettings();
+
+  return res.status(200).json({
+    success: true,
+    message: "Membership fee fetched.",
+    data: {
+      amount: settings.membershipFee,
+      currency: settings.currency,
+      updatedAt: settings.updatedAt,
+    },
+  });
+};
+
+export const updateMembershipFee = async (req, res) => {
+  const adminId = getAdminId(req);
+  const amount = Number(req.body?.amount);
+
+  if (!adminId) {
+    return sendError(res, 401, "Admin authentication required.");
+  }
+
+  if (!Number.isInteger(amount) || amount < 1 || amount > 100000) {
+    return sendError(
+      res,
+      400,
+      "Fee must be a whole number between ₹1 and ₹1,00,000."
+    );
+  }
+
+  const settings = await getMembershipSettings();
+  const previousAmount = settings.membershipFee;
+
+  settings.membershipFee = amount;
+  settings.updatedBy = adminId;
+  await settings.save();
+
+  await writeAdminAuditLog({
+    adminId,
+    action: "update_membership_fee",
+    module: "settings",
+    targetId: settings._id,
+    targetType: "MembershipSettings",
+    details: { previousAmount, amount },
+    req,
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "Membership fee updated.",
+    data: {
+      amount: settings.membershipFee,
+      currency: settings.currency,
+      updatedAt: settings.updatedAt,
     },
   });
 };

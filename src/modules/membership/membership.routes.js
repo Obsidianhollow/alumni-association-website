@@ -5,6 +5,7 @@ import multer from "multer";
 import authenticateMember from "../../middleware/authenticateMember.js";
 import authenticateAdmin from "../../middleware/authenticateAdmin.js";
 import requirePermission from "../../middleware/requirePermission.js";
+import requireSuperAdmin from "../../middleware/requireSuperAdmin.js";
 
 import {
   submitMembershipApplication,
@@ -22,7 +23,15 @@ import {
   submitManualPayment,
   verifyManualPayment,
   rejectManualPayment,
+  getMembershipFee,
+  updateMembershipFee,
 } from "./payment.controller.js";
+
+import {
+  getPaymentAccount,
+  previewPaymentAccount,
+  updatePaymentAccount,
+} from "./paymentAccount.controller.js";
 
 // ==========================================
 // PAYMENT PROOF UPLOAD (memory -> Cloudinary)
@@ -68,6 +77,13 @@ const handleProofUpload = (req, res, next) => {
 const router = express.Router();
 
 // ==========================================
+// PUBLIC ROUTES
+// ==========================================
+
+// Current membership fee (shown on the application form)
+router.get("/fee", getMembershipFee);
+
+// ==========================================
 // MEMBER ROUTES
 // ==========================================
 
@@ -85,7 +101,7 @@ router.get(
   getMyMembershipStatus
 );
 
-// Payment details for an approved application
+// Payment details for the member's application
 router.get(
   "/payment/info",
   authenticateMember,
@@ -117,6 +133,44 @@ router.get(
   authenticateAdmin,
   requirePermission("membership.view"),
   getMembershipStats
+);
+
+// Membership fee
+router.get(
+  "/admin/settings/fee",
+  authenticateAdmin,
+  requirePermission("settings.view"),
+  getMembershipFee
+);
+
+router.patch(
+  "/admin/settings/fee",
+  authenticateAdmin,
+  requirePermission("settings.edit"),
+  updateMembershipFee
+);
+
+// Receiving account for UPI QR payments (membership + donations)
+router.get(
+  "/admin/settings/payment-account",
+  authenticateAdmin,
+  requirePermission("settings.view"),
+  getPaymentAccount
+);
+
+router.post(
+  "/admin/settings/payment-account/preview",
+  authenticateAdmin,
+  requirePermission("settings.edit"),
+  previewPaymentAccount
+);
+
+// Super admin only: this decides where every payment lands.
+router.put(
+  "/admin/settings/payment-account",
+  authenticateAdmin,
+  requireSuperAdmin,
+  updatePaymentAccount
 );
 
 // Get all membership applications

@@ -13,6 +13,9 @@ import { rateLimit } from "express-rate-limit";
 import authRoutes from "./modules/auth/auth.routes.js";
 import adminRoutes from "./modules/admin/admin.routes.js";
 import membershipRoutes from "./modules/membership/membership.routes.js";
+import noticeRoutes from "./modules/notices/notice.routes.js";
+import eventRoutes from "./modules/events/event.routes.js";
+import donationRoutes from "./modules/donations/donation.routes.js";
 
 // ==========================================
 // MIDDLEWARE IMPORTS
@@ -134,6 +137,15 @@ app.use("/api/admin", adminRoutes);
 
 // MEMBERSHIP ROUTES
 app.use("/api/membership", membershipRoutes);
+
+// NOTICE ROUTES
+app.use("/api/notices", noticeRoutes);
+
+// EVENT ROUTES
+app.use("/api/events", eventRoutes);
+
+// DONATION ROUTES
+app.use("/api/donations", donationRoutes);
 
 // ==========================================
 // HEALTH CHECK
