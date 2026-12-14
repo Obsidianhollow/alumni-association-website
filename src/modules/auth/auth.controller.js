@@ -2,6 +2,7 @@
 import jwt from "jsonwebtoken";
 import Member from "../../models/Member.js";
 import ApiError from "../../utils/ApiError.js";
+import { authCookieOptions } from "../../utils/authCookie.js";
 
 // ==========================================
 // REGISTER NEW MEMBER
@@ -271,13 +272,7 @@ export const memberLogin = async (req, res, next) => {
       }
     );
 
-    res.cookie("memberToken", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
+    res.cookie("memberToken", token, authCookieOptions(req, { maxAge: true }));
 
     res.set("Cache-Control", "no-store");
 
@@ -343,12 +338,7 @@ export const memberLogout = async (req, res, next) => {
       });
     }
 
-    res.clearCookie("memberToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-    });
+    res.clearCookie("memberToken", authCookieOptions(req));
 
     res.set("Cache-Control", "no-store");
 

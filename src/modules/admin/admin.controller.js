@@ -1,6 +1,7 @@
 
 import jwt from "jsonwebtoken";
 import Admin from "../../models/Admin.js";
+import { authCookieOptions } from "../../utils/authCookie.js";
 import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
 
 // ==========================================
@@ -87,13 +88,7 @@ export const adminLogin = async (req, res, next) => {
     await admin.save();
 
     // Set HTTP-only authentication cookie
-    res.cookie("adminToken", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 24 * 60 * 60 * 1000,
-    });
+    res.cookie("adminToken", token, authCookieOptions(req, { maxAge: true }));
 
     res.set("Cache-Control", "no-store");
 
@@ -166,12 +161,7 @@ export const adminLogout = async (req, res, next) => {
     }
 
     // Clear authentication cookie
-    res.clearCookie("adminToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-    });
+    res.clearCookie("adminToken", authCookieOptions(req));
 
     res.set("Cache-Control", "no-store");
 
@@ -187,7 +177,7 @@ export const adminLogout = async (req, res, next) => {
 const sendAccountError = (res, status, message) =>
   res.status(status).json({ success: false, message });
 
-const setAdminCookie = (res, admin) => {
+const setAdminCookie = (req, res, admin) => {
   const token = jwt.sign(
     {
       adminId: admin._id.toString(),
@@ -200,13 +190,7 @@ const setAdminCookie = (res, admin) => {
     }
   );
 
-  res.cookie("adminToken", token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 24 * 60 * 60 * 1000,
-  });
+  res.cookie("adminToken", token, authCookieOptions(req, { maxAge: true }));
 };
 
 // ==========================================
@@ -253,7 +237,7 @@ export const updateAdminAccount = async (req, res, next) => {
     await admin.save();
 
     if (changingPassword) {
-      setAdminCookie(res, admin);
+      setAdminCookie(req, res, admin);
     }
 
     await writeAdminAuditLog({

@@ -32,6 +32,10 @@ const app = express();
 
 app.disable("x-powered-by");
 
+// Render terminates HTTPS. One hop lets req.secure see that connection
+// so auth cookies can be marked Secure.
+app.set("trust proxy", 1);
+
 // ==========================================
 // SECURITY MIDDLEWARE
 // ==========================================
