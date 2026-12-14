@@ -57,6 +57,11 @@ const memberSchema = new mongoose.Schema(
       default: "",
     },
 
+    photo: {
+      url: { type: String, default: "" },
+      fileId: { type: String, default: "" },
+    },
+
     // ======================================
     // ACCOUNT MANAGEMENT
     // ======================================

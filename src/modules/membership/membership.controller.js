@@ -12,6 +12,37 @@ import writeAdminAuditLog from "../../utils/writeAdminAuditLog.js";
 const escapeRegex = (value) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// Public cards. Email, phone, and address stay off this response.
+export const getMemberCards = async (req, res, next) => {
+  try {
+    const memberships = await Membership.find({ membershipStatus: "active" })
+      .select(
+        "fullName graduationYear department profession organization cityCountry member"
+      )
+      .populate({ path: "member", select: "photo" })
+      .sort({ fullName: 1 })
+      .lean();
+
+    res.set("Cache-Control", "no-store");
+
+    return res.status(200).json({
+      success: true,
+      data: memberships.map((row) => ({
+        id: String(row._id),
+        fullName: row.fullName,
+        graduationYear: row.graduationYear,
+        department: row.department || "",
+        profession: row.profession || "",
+        organization: row.organization || "",
+        city: row.cityCountry || "",
+        photo: row.member?.photo?.url || "",
+      })),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const getMemberId = (req) =>
   req.member?._id || req.user?._id;
 

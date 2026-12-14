@@ -8,6 +8,7 @@ import requirePermission from "../../middleware/requirePermission.js";
 import requireSuperAdmin from "../../middleware/requireSuperAdmin.js";
 
 import {
+  getMemberCards,
   submitMembershipApplication,
   getMyMembershipStatus,
   getAllMembershipApplications,
@@ -82,6 +83,9 @@ const router = express.Router();
 
 // Current membership fee (shown on the application form)
 router.get("/fee", getMembershipFee);
+
+// Active members, with photo, for the public cards page
+router.get("/cards", getMemberCards);
 
 // ==========================================
 // MEMBER ROUTES

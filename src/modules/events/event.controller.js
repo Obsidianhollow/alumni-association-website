@@ -25,6 +25,8 @@ const parseEvent = (body) => {
     time: trim(body?.time),
     venue: trim(body?.venue),
     imageHeading: trim(body?.imageHeading),
+    registrationUrl: trim(body?.registrationUrl),
+    showPopup: body?.showPopup === "true" || body?.showPopup === true,
     isPublished: body?.isPublished !== "false",
   };
 
@@ -43,9 +45,28 @@ const parseEvent = (body) => {
   if (value.time.length > 80 || value.venue.length > 200 || value.imageHeading.length > 120) {
     return { error: "Time, venue or image heading is too long." };
   }
+  if (value.registrationUrl.length > 500) {
+    return { error: "Registration link is too long." };
+  }
+  if (value.registrationUrl) {
+    try {
+      const url = new URL(value.registrationUrl);
+      if (url.protocol !== "https:" && url.protocol !== "http:") {
+        return { error: "Registration link must start with http or https." };
+      }
+    } catch {
+      return { error: "Registration link must be a valid URL." };
+    }
+  }
 
   return { value };
 };
+
+const clearOtherPopups = (eventId) =>
+  Event.updateMany(
+    { _id: { $ne: eventId }, showPopup: true },
+    { showPopup: false }
+  );
 
 const uploadEventImage = (file) =>
   uploadToImageKit({
@@ -96,12 +117,16 @@ const ORIGINAL_EVENTS = [
     title: "Alumni Meet Retrace 2027",
     category: "UPCOMING GATHERING",
     description:
-      "The next chapter of our alumni journey is waiting to unfold. Another opportunity to reconnect, celebrate our roots and create new memories together.",
+      "Reconnect, relive and reunite at Retrace 2027. Meet old friends and fellow alumni at AGCS Haldia. Registration fee ₹700.",
     eventDate: new Date("2027-01-09"),
-    time: "To be announced",
-    venue: "To be announced",
-    imageHeading: "The Story Continues",
+    time: "4 PM onwards",
+    venue: "AGCS Haldia",
+    imageHeading: "Retrace 2027",
     image: { url: "/images/events/retrace-2027.jpg", fileId: "" },
+    popupImage: { url: "/images/events/retrace-2027-poster.jpg", fileId: "" },
+    registrationUrl:
+      "https://docs.google.com/forms/d/e/1FAIpQLScaGxHPWED1xAga3m3DMCpFK_5n886E1zUj0pAorw7UhhZGYA/viewform",
+    showPopup: true,
   },
 ];
 
@@ -112,7 +137,9 @@ export const seedOriginalEvents = async () => {
 
 export const getPublishedEvents = async (req, res) => {
   const events = await Event.find({ isPublished: true })
-    .select("title category description eventDate time venue imageHeading image")
+    .select(
+      "title category description eventDate time venue imageHeading image popupImage registrationUrl showPopup"
+    )
     .sort({ eventDate: 1 })
     .lean();
 
@@ -138,9 +165,13 @@ export const createEvent = async (req, res) => {
   if (parsed.error) return sendError(res, 400, parsed.error);
 
   let image = { url: "", fileId: "" };
+  let popupImage = { url: "", fileId: "" };
 
-  if (req.file) {
-    image = await uploadEventImage(req.file);
+  if (req.files?.image?.[0]) {
+    image = await uploadEventImage(req.files.image[0]);
+  }
+  if (req.files?.popupImage?.[0]) {
+    popupImage = await uploadEventImage(req.files.popupImage[0]);
   }
 
   let event;
@@ -149,10 +180,13 @@ export const createEvent = async (req, res) => {
     event = await Event.create({
       ...parsed.value,
       image,
+      popupImage,
       createdBy: req.admin._id,
     });
+    if (event.showPopup) await clearOtherPopups(event._id);
   } catch (error) {
     await deleteFromImageKit(image.fileId);
+    await deleteFromImageKit(popupImage.fileId);
     throw error;
   }
 
@@ -185,23 +219,34 @@ export const updateEvent = async (req, res) => {
   if (parsed.error) return sendError(res, 400, parsed.error);
 
   const previousFileId = event.image?.fileId;
+  const previousPopupFileId = event.popupImage?.fileId;
   let uploaded = null;
+  let uploadedPopup = null;
 
-  if (req.file) {
-    uploaded = await uploadEventImage(req.file);
+  if (req.files?.image?.[0]) {
+    uploaded = await uploadEventImage(req.files.image[0]);
+  }
+  if (req.files?.popupImage?.[0]) {
+    uploadedPopup = await uploadEventImage(req.files.popupImage[0]);
   }
 
   Object.assign(event, parsed.value, { updatedBy: req.admin._id });
   if (uploaded) event.image = uploaded;
+  if (uploadedPopup) event.popupImage = uploadedPopup;
 
   try {
     await event.save();
+    if (event.showPopup) await clearOtherPopups(event._id);
   } catch (error) {
     await deleteFromImageKit(uploaded?.fileId);
+    await deleteFromImageKit(uploadedPopup?.fileId);
     throw error;
   }
 
   if (uploaded && previousFileId) await deleteFromImageKit(previousFileId);
+  if (uploadedPopup && previousPopupFileId) {
+    await deleteFromImageKit(previousPopupFileId);
+  }
 
   await writeAdminAuditLog({
     adminId: req.admin._id,
@@ -230,6 +275,7 @@ export const deleteEvent = async (req, res) => {
 
   await event.deleteOne();
   await deleteFromImageKit(event.image?.fileId);
+  await deleteFromImageKit(event.popupImage?.fileId);
 
   await writeAdminAuditLog({
     adminId: req.admin._id,

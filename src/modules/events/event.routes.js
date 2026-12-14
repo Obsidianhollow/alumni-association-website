@@ -15,7 +15,7 @@ import {
 
 const imageUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 5 * 1024 * 1024, files: 2 },
   fileFilter: (req, file, cb) => {
     if (!EVENT_IMAGE_EXTENSIONS[file.mimetype]) {
       const error = new Error("Only JPG, PNG or WEBP images are allowed.");
@@ -24,7 +24,10 @@ const imageUpload = multer({
     }
     cb(null, true);
   },
-}).single("image");
+}).fields([
+  { name: "image", maxCount: 1 },
+  { name: "popupImage", maxCount: 1 },
+]);
 
 const handleImageUpload = (req, res, next) => {
   imageUpload(req, res, (error) => {

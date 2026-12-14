@@ -3,6 +3,13 @@ import jwt from "jsonwebtoken";
 import Member from "../../models/Member.js";
 import ApiError from "../../utils/ApiError.js";
 import { authCookieOptions } from "../../utils/authCookie.js";
+import { deleteFromImageKit, uploadToImageKit } from "../../utils/imageKit.js";
+
+export const MEMBER_PHOTO_TYPES = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
 
 // ==========================================
 // REGISTER NEW MEMBER
@@ -310,8 +317,62 @@ export const getMemberProfile = async (req, res) => {
       graduationYear: req.member.graduationYear,
       department: req.member.department,
       accountStatus: req.member.accountStatus,
+      photo: req.member.photo?.url || "",
     },
   });
+};
+
+export const uploadMemberPhoto = async (req, res, next) => {
+  let uploaded = null;
+
+  try {
+    const extension = MEMBER_PHOTO_TYPES[req.file?.mimetype];
+
+    if (!req.file || !extension) {
+      return res.status(400).json({
+        success: false,
+        message: "Please choose a JPG, PNG, or WEBP photo.",
+      });
+    }
+
+    uploaded = await uploadToImageKit({
+      buffer: req.file.buffer,
+      mimetype: req.file.mimetype,
+      fileName: `member-${req.member._id}.${extension}`,
+      folder: "/alumni/members",
+      tags: ["member-photo"],
+      errorMessage: "Unable to upload your photo. Please try again.",
+    });
+
+    const member = await Member.findById(req.member._id);
+    const previousFileId = member?.photo?.fileId || "";
+
+    if (!member) {
+      await deleteFromImageKit(uploaded.fileId);
+      return res.status(401).json({
+        success: false,
+        message: "Member account not found.",
+      });
+    }
+
+    member.photo = { url: uploaded.url, fileId: uploaded.fileId };
+    await member.save();
+
+    if (previousFileId && previousFileId !== uploaded.fileId) {
+      await deleteFromImageKit(previousFileId);
+    }
+
+    res.set("Cache-Control", "no-store");
+
+    return res.status(200).json({
+      success: true,
+      message: "Photo updated.",
+      data: { photo: uploaded.url },
+    });
+  } catch (error) {
+    await deleteFromImageKit(uploaded?.fileId);
+    return next(error);
+  }
 };
 
 

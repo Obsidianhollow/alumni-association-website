@@ -60,6 +60,25 @@ const eventSchema = new mongoose.Schema(
       fileId: { type: String, default: "" },
     },
 
+    // Poster shown in the landing popup. Kept separate so the events
+    // page can keep its landscape photo.
+    popupImage: {
+      url: { type: String, default: "" },
+      fileId: { type: String, default: "" },
+    },
+
+    registrationUrl: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: "",
+    },
+
+    showPopup: {
+      type: Boolean,
+      default: false,
+    },
+
     isPublished: {
       type: Boolean,
       default: true,
